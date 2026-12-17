@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hệ thống bãi đỗ xe · IOT_102276</title>
+  <link rel="stylesheet" href="parkingWeb.css">
+  <script defer src="parkingWeb.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true"></span>
+        <span>Parking Smart</span>
+      </div>
+      <nav class="navigation" aria-label="Điều hướng chính">
+        <a id="dashboard-link" href="#dashboard" aria-current="page">
+          <span class="nav-icon grid-icon" aria-hidden="true"></span>
+          <span>Dashboard</span>
+        </a>
+        <a id="settings-link" href="#settings">
+          <span class="nav-icon settings-icon" aria-hidden="true">&#9881;&#xfe0e;</span>
+          <span>Settings</span>
+        </a>
+      </nav>
+    </aside>
+
+    <main class="workspace">
+      <header class="system-header">
+        <h1>IOT_ HỆ THỐNG BÃI ĐỖ XE</h1>
+        <span id="status" class="connection" role="status">Đang kết nối</span>
+      </header>
+
+      <div id="dashboard">
+        <div class="dashboard-grid">
+          <section class="panel traffic" aria-labelledby="traffic-heading">
+            <div class="panel-header traffic-header">
+              <span class="panel-icon" aria-hidden="true"></span>
+              <h2 id="traffic-heading">Thống kê xe ra vào</h2>
+              <label class="traffic-range">
+                <span>Khoảng thời gian</span>
+                <select id="traffic-range" aria-label="Khoảng thời gian thống kê">
+                  <option value="6">6 giờ gần nhất</option>
+                  <option value="12">12 giờ gần nhất</option>
+                  <option value="24" selected>Cả ngày</option>
+                </select>
+              </label>
+              <div class="traffic-legend">
+                <span class="legend-arrivals">Vào <strong id="arrivals">–</strong></span>
+                <span class="legend-departures">Ra <strong id="departures">–</strong></span>
+              </div>
+            </div>
+            <div class="traffic-summary" aria-label="Thống kê theo khoảng thời gian">
+              <div class="traffic-stat traffic-stat--low">
+                <span>Thấp nhất</span>
+                <strong id="traffic-min">–</strong>
+              </div>
+              <div class="traffic-stat traffic-stat--average">
+                <span>Trung bình</span>
+                <strong id="traffic-average">–</strong>
+              </div>
+              <div class="traffic-stat traffic-stat--high">
+                <span>Cao nhất</span>
+                <strong id="traffic-max">–</strong>
+              </div>
+            </div>
+            <div class="traffic-plot">
+              <canvas id="traffic-chart" role="img" aria-label="Biểu đồ số lượt xe vào và ra theo giờ trong ngày"></canvas>
+              <p id="traffic-message">Đang tải thống kê…</p>
+            </div>
+          </section>
+
+          <section class="panel alerts" aria-labelledby="alerts-heading">
+            <div class="panel-header">
+              <span class="panel-icon" aria-hidden="true"></span>
+              <h2 id="alerts-heading">Cảnh báo</h2>
+            </div>
+            <dl class="sensor-alerts">
+              <div>
+                <dt>Cảnh báo khí gas</dt>
+                <dd>Chưa có dữ liệu</dd>
+              </div>
+              <div>
+                <dt>Cảnh báo lửa</dt>
+                <dd>Chưa có dữ liệu</dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+
+        <section class="panel management" aria-labelledby="management-heading">
+          <h2 id="management-heading">Quản lý hệ thống</h2>
+          <p class="system-id">IOT_102276</p>
+          <div class="management-controls">
+            <dl class="metrics">
+              <div><dt>Tổng số ô đỗ</dt><dd id="total">–</dd></div>
+              <div><dt>Ô còn trống</dt><dd id="free">–</dd></div>
+              <div><dt>Số xe trong bãi</dt><dd id="occupied">–</dd></div>
+            </dl>
+            <div class="gate-control">
+              <p id="parking-status">Đang kết nối với ESP…</p>
+              <button id="gate-open-button" type="button" disabled>Mở thanh chắn</button>
+            </div>
+          </div>
+          <p id="gate-feedback" role="status"></p>
+        </section>
+
+        <section class="panel history" aria-label="Vé gửi xe trong ngày">
+          <div class="ticket-table-scroll" tabindex="0" role="region" aria-label="Bảng vé gửi xe trong ngày">
+            <table id="history-table" aria-label="Vé gửi xe trong ngày">
+              <thead>
+                <tr>
+                  <th scope="col">STT</th>
+                  <th scope="col">Mã thẻ</th>
+                  <th scope="col">Thời gian vào</th>
+                  <th scope="col">Thời gian ra</th>
+                  <th scope="col">Tiền gửi xe</th>
+                </tr>
+              </thead>
+              <tbody id="history-rows"></tbody>
+            </table>
+          </div>
+          <p id="history-summary">Đang tải vé gửi xe…</p>
+          <p id="history-warning" role="status" hidden>Có lượt quẹt thẻ chưa được lưu.</p>
+        </section>
+      </div>
+
+      <section id="settings" class="panel wifi-settings" aria-labelledby="wifi-heading" hidden>
+        <h2 id="wifi-heading">Cài đặt Wi-Fi cho ESP32</h2>
+        <dl class="wifi-connection">
+          <div><dt>Trạng thái</dt><dd id="wifi-status" role="status">Đang tải…</dd></div>
+          <div><dt>Mạng đã lưu</dt><dd id="wifi-network">–</dd></div>
+          <div><dt>Địa chỉ IP trên mạng Wi-Fi</dt><dd id="wifi-address">–</dd></div>
+        </dl>
+        <form id="wifi-form" action="/api/wifi" method="post">
+          <fieldset id="wifi-fields" disabled>
+            <legend>Kết nối mạng Wi-Fi 2,4 GHz</legend>
+            <label for="wifi-ssid">Tên Wi-Fi (SSID)</label>
+            <input id="wifi-ssid" name="ssid" type="text" required maxlength="32" autocapitalize="none" spellcheck="false">
+            <label for="wifi-password">Mật khẩu</label>
+            <input id="wifi-password" name="password" type="password" maxlength="64" autocomplete="new-password" aria-describedby="wifi-password-hint">
+            <p id="wifi-password-hint">Để trống mật khẩu nếu mạng Wi-Fi mở.</p>
+            <button type="submit">Lưu và kết nối</button>
+          </fieldset>
+          <p id="wifi-access" hidden>Địa chỉ IP có thể đổi khi ESP32 chuyển mạng. Để xem IP mới, kết nối Wi-Fi <strong>BaiDoXe</strong> và mở <a href="http://192.168.4.1/#settings">192.168.4.1</a>.</p>
+          <p id="wifi-feedback" role="status"></p>
+        </form>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
