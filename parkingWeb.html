@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hệ thống bãi đỗ xe · IOT_102276</title>
   <link rel="stylesheet" href="parkingWeb.css">
+  <script defer src="vendor/mqtt.min.js"></script>
+  <script defer src="parkingWeb.config.js"></script>
   <script defer src="parkingWeb.js"></script>
 </head>
 <body>
@@ -29,7 +31,7 @@
     <main class="workspace">
       <header class="system-header">
         <h1>IOT_ HỆ THỐNG BÃI ĐỖ XE</h1>
-        <span id="status" class="connection" role="status">Đang kết nối</span>
+        <span id="status" class="connection" data-state="offline" role="status">Offline</span>
       </header>
 
       <div id="dashboard">
@@ -99,11 +101,19 @@
               <div><dt>Số xe trong bãi</dt><dd id="occupied">–</dd></div>
             </dl>
             <div class="gate-control">
-              <p id="parking-status">Đang kết nối với ESP…</p>
+              <p id="parking-status">Chưa kết nối MQTT.</p>
+              <p>Thanh chắn: <strong id="barrier-state">Chưa có dữ liệu</strong></p>
               <button id="gate-open-button" type="button" disabled>Mở thanh chắn</button>
             </div>
           </div>
           <p id="gate-feedback" role="status"></p>
+        </section>
+
+        <section class="panel slots-panel" aria-labelledby="slots-heading">
+          <h2 id="slots-heading">Trạng thái bốn ô đỗ</h2>
+          <div id="slot-list" class="slot-list" aria-live="polite">
+            <p>Đang chờ dữ liệu cảm biến…</p>
+          </div>
         </section>
 
         <section class="panel history" aria-label="Vé gửi xe trong ngày">
@@ -122,31 +132,31 @@
             </table>
           </div>
           <p id="history-summary">Đang tải vé gửi xe…</p>
-          <p id="history-warning" role="status" hidden>Có lượt quẹt thẻ chưa được lưu.</p>
+          <p id="history-warning" role="status" hidden>Trình duyệt không lưu được lịch sử. Dữ liệu hiện có sẽ mất khi đóng trang.</p>
         </section>
       </div>
 
-      <section id="settings" class="panel wifi-settings" aria-labelledby="wifi-heading" hidden>
+      <section id="settings" class="panel connection-settings" aria-labelledby="wifi-heading" hidden>
         <h2 id="wifi-heading">Cài đặt Wi-Fi cho ESP32</h2>
         <dl class="wifi-connection">
-          <div><dt>Trạng thái</dt><dd id="wifi-status" role="status">Đang tải…</dd></div>
-          <div><dt>Mạng đã lưu</dt><dd id="wifi-network">–</dd></div>
+          <div><dt>Trạng thái</dt><dd id="wifi-status" role="status">Chưa xác nhận kết nối Wi-Fi</dd></div>
+          <div><dt>Mạng đang dùng</dt><dd id="wifi-network">–</dd></div>
           <div><dt>Địa chỉ IP trên mạng Wi-Fi</dt><dd id="wifi-address">–</dd></div>
         </dl>
-        <form id="wifi-form" action="/api/wifi" method="post">
-          <fieldset id="wifi-fields" disabled>
-            <legend>Kết nối mạng Wi-Fi 2,4 GHz</legend>
-            <label for="wifi-ssid">Tên Wi-Fi (SSID)</label>
-            <input id="wifi-ssid" name="ssid" type="text" required maxlength="32" autocapitalize="none" spellcheck="false">
-            <label for="wifi-password">Mật khẩu</label>
-            <input id="wifi-password" name="password" type="password" maxlength="64" autocomplete="new-password" aria-describedby="wifi-password-hint">
-            <p id="wifi-password-hint">Để trống mật khẩu nếu mạng Wi-Fi mở.</p>
-            <button type="submit">Lưu và kết nối</button>
+        <form id="wifi-form">
+          <fieldset id="wifi-fields" class="settings-form" disabled>
+            <label for="wifi-ssid">Tên Wi-Fi mới (SSID)</label>
+            <input id="wifi-ssid" type="text" maxlength="32" autocomplete="off" spellcheck="false" required>
+            <label for="wifi-password">Mật khẩu Wi-Fi mới</label>
+            <input id="wifi-password" type="password" maxlength="64" autocomplete="new-password" aria-describedby="wifi-hint">
+            <p id="wifi-hint">Chọn mạng 2,4 GHz có Internet. Để trống mật khẩu nếu mạng mở.</p>
+            <div class="form-actions"><button type="submit">Đổi Wi-Fi</button></div>
           </fieldset>
-          <p id="wifi-access" hidden>Địa chỉ IP có thể đổi khi ESP32 chuyển mạng. Để xem IP mới, kết nối Wi-Fi <strong>BaiDoXe</strong> và mở <a href="http://192.168.4.1/#settings">192.168.4.1</a>.</p>
           <p id="wifi-feedback" role="status"></p>
         </form>
+        <p>Khi ESP32 phát mạng <strong>BaiDoXe-Config</strong>, kết nối vào mạng này rồi mở <a href="http://192.168.4.1/">192.168.4.1</a> để cài Wi-Fi trực tiếp.</p>
       </section>
+
     </main>
   </div>
 </body>

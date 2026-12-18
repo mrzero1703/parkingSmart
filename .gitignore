@@ -1,0 +1,10 @@
+# ESP32 MQTT credentials
+parkingESP/parking_secrets.h
+
+# Deployment-specific MQTT credentials for the browser
+/parkingWeb.config.js
+
+# IDE/OS
+.vscode/
+.DS_Store
+Thumbs.db

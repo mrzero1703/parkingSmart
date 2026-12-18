@@ -22,23 +22,24 @@ const uint8_t SENSOR_PINS[4] = {2, 4, 5, 6};
 #define PACKET_CLOSE   0x03
 #define PACKET_SENSORS 0x04
 #define PACKET_PARKING 0x05
+#define PACKET_COMMAND_ACK 0x06
 
 #define EVENT_VAO 0x01
 #define EVENT_RA  0x02
 
 const uint8_t ESP_I2C_ADDRESS = 0x08;
 
-// Servo barrier
+
 const int GOC_DONG = 130;
 const int GOC_MO   = 30;
-const unsigned int DO_TRE_SERVO = 0;               // ms mỗi 1°
-const unsigned long THOI_GIAN_MO_BARRIER_MS = 5000; // Giữ mở 5 giây rồi tự đóng
+const unsigned int DO_TRE_SERVO = 0;               
+const unsigned long THOI_GIAN_MO_BARRIER_MS = 5000; 
 
-// Cảm biến hồng ngoại
+
 #define SENSOR_ACTIVE_LEVEL LOW
 const unsigned long SENSOR_STABLE_TIME = 100;       // Chống rung (ms)
 
-// Phiên gửi xe & chu kỳ quét
+
 const uint8_t MAX_XE_DANG_GUI = 10;                 // Lưu tối đa 10 thẻ cùng lúc
 const unsigned long CHONG_QUET_LAP_MS = 2000;       // Tránh quét đúp sát nhau
 const unsigned long CHU_KY_QUET_MS = 20;            // Chu kỳ quét loop (ms)
@@ -132,6 +133,12 @@ void sendServoState(uint8_t state) {
 void sendSensorStateToEsp(uint8_t state) {
   uint8_t packet[2] = {PACKET_SENSORS, state};
   sendPacket(packet, 2);
+}
+
+void acknowledgeEspCommand(uint32_t commandId) {
+  uint8_t packet[5] = {PACKET_COMMAND_ACK};
+  writeUint32LE(packet + 1, commandId);
+  sendPacket(packet, sizeof(packet));
 }
 
 void sendParkingEventToEsp(
@@ -369,6 +376,36 @@ void xuLyRfid() {
   xuLyQuetThe(uidCopy);
 }
 
+void pollEsp32Command() {
+  static unsigned long lastPollMs = 0;
+  unsigned long now = millis();
+  if (now - lastPollMs < 100) return;
+  lastPollMs = now;
+
+  uint8_t response[5] = {0, 0, 0, 0, 0};
+  uint8_t received = Wire.requestFrom((uint8_t)ESP_I2C_ADDRESS, (uint8_t)sizeof(response));
+  if (received != sizeof(response)) {
+    while (Wire.available()) Wire.read();
+    return;
+  }
+  for (uint8_t i = 0; i < sizeof(response); i++) {
+    response[i] = (uint8_t)Wire.read();
+  }
+
+  if (response[0] != PACKET_OPEN) return;
+  uint32_t commandId = (uint32_t)response[1]
+      | ((uint32_t)response[2] << 8)
+      | ((uint32_t)response[3] << 16)
+      | ((uint32_t)response[4] << 24);
+  if (commandId == 0) return;
+
+  acknowledgeEspCommand(commandId);
+  Serial.print(F("Nhan lenh mo barrier qua ESP32, id="));
+  Serial.println(commandId);
+  moBarrier();
+  cho5GiayRoiDongBarrier();
+}
+
 // ============================================================
 // 9. KHỞI TẠO & VÒNG LẶP CHÍNH
 // ============================================================
@@ -387,5 +424,6 @@ void setup() {
 void loop() {
   xuLyHongNgoai();
   xuLyRfid();
+  pollEsp32Command();
   delay(CHU_KY_QUET_MS);
 }

@@ -1,5 +1,6 @@
 const statusText = document.getElementById('status');
 const parkingStatus = document.getElementById('parking-status');
+const barrierState = document.getElementById('barrier-state');
 const total = document.getElementById('total');
 const occupied = document.getElementById('occupied');
 const free = document.getElementById('free');
@@ -23,15 +24,35 @@ const dashboardLink = document.getElementById('dashboard-link');
 const settingsLink = document.getElementById('settings-link');
 const wifiForm = document.getElementById('wifi-form');
 const wifiFields = document.getElementById('wifi-fields');
+const wifiSsid = document.getElementById('wifi-ssid');
 const wifiPassword = document.getElementById('wifi-password');
+const wifiHint = document.getElementById('wifi-hint');
+const wifiFeedback = document.getElementById('wifi-feedback');
 const wifiStatus = document.getElementById('wifi-status');
 const wifiNetwork = document.getElementById('wifi-network');
 const wifiAddress = document.getElementById('wifi-address');
-const wifiAccess = document.getElementById('wifi-access');
-const wifiFeedback = document.getElementById('wifi-feedback');
+const slotList = document.getElementById('slot-list');
+
+const topics = {
+  status: 'parking/device/status',
+  heartbeat: 'parking/device/heartbeat',
+  slots: 'parking/slots',
+  barrier: 'parking/barrier',
+  event: 'parking/event',
+  gateAck: 'parking/cmd/barrier/ack'
+};
+const gateCommandTopic = 'parking/cmd/barrier';
+const wifiCommandTopic = 'parking/cmd/wifi';
+const mqttStorageKey = 'parking.mqtt.v1';
+const heartbeatTimeoutMs = 30_000;
+const reconnectPeriodMs = 5_000;
+const wifiRequestTimeoutMs = 90_000;
+const hourlyFee = 5000;
+const historyLimit = 1000;
 const hoursPerDay = 24;
 const secondsPerHour = 3600;
 const secondsPerDay = hoursPerDay * secondsPerHour;
+const vietnamOffsetSeconds = 7 * secondsPerHour;
 const dateFormat = new Intl.DateTimeFormat('vi-VN', {
   timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'full'
 });
@@ -41,97 +62,25 @@ const timeFormat = new Intl.DateTimeFormat('vi-VN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit'
 });
 const moneyFormat = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
-let loadedHistory = '';
+const tickets = new Map();
+
 let traffic = null;
 let plottedHour = -1;
-let gateAvailable = false;
-let deviceGatePending = false;
-let sendingGateRequest = false;
-let gateRequestId = 0;
-let gateWaitUntil = 0;
 let trafficRangeHours = 24;
-let readingWifiSettings = false;
-let sendingWifiSettings = false;
-let wifiSubmission = 0;
-
-function setWifiStatus(message) {
-  if (wifiStatus.textContent !== message) wifiStatus.textContent = message;
-}
-
-async function wifiRequest(options) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
-  try {
-    const response = await fetch('/api/wifi', { cache: 'no-store', signal: controller.signal, ...options });
-    return { status: response.status, text: await response.text() };
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function refreshWifiSettings() {
-  if (settings.hidden || readingWifiSettings || sendingWifiSettings) return;
-  readingWifiSettings = true;
-  const submission = wifiSubmission;
-  try {
-    const response = await wifiRequest();
-    if (submission !== wifiSubmission) return;
-    if (response.status === 404) {
-      wifiFields.disabled = true;
-      setWifiStatus('Cập nhật chương trình ESP32 để sử dụng cài đặt Wi-Fi.');
-      return;
-    }
-    if (response.status !== 200) throw new Error(response.status);
-    const data = JSON.parse(response.text);
-    wifiNetwork.textContent = data.ssid || 'Chưa lưu mạng Wi-Fi';
-    wifiAddress.textContent = data.ip || '–';
-    wifiAccess.hidden = data.viaAccessPoint ?? data.canConfigure;
-    wifiFields.disabled = !data.canConfigure || data.state === 'connecting';
-
-    if (data.viaAccessPoint === undefined && !data.canConfigure) {
-      setWifiStatus('Cập nhật chương trình ESP32 để đổi Wi-Fi qua địa chỉ IP của router.');
-    } else if (data.state === 'connecting') {
-      setWifiStatus('Đang thử kết nối Wi-Fi…');
-    } else if (data.state === 'failed') {
-      setWifiStatus('Kết nối không thành công. Kiểm tra tên Wi-Fi và mật khẩu.');
-    } else if (data.state === 'storage_error') {
-      setWifiStatus('Không lưu được cấu hình Wi-Fi vào bộ nhớ ESP32.');
-    } else {
-      setWifiStatus(data.ip ? 'Đã kết nối Wi-Fi' : 'Chưa kết nối Wi-Fi');
-    }
-  } catch {
-    if (submission !== wifiSubmission) return;
-    wifiFields.disabled = true;
-    setWifiStatus('Chưa đọc được ESP32. Hãy kiểm tra kết nối Wi-Fi.');
-  } finally {
-    readingWifiSettings = false;
-  }
-}
-
-wifiForm.addEventListener('submit', async event => {
-  event.preventDefault();
-  if (wifiFields.disabled) return;
-  const body = new URLSearchParams(new FormData(wifiForm));
-  wifiSubmission++;
-  sendingWifiSettings = true;
-  wifiFields.disabled = true;
-  wifiFeedback.textContent = 'Đang gửi cấu hình…';
-  try {
-    const response = await wifiRequest({ method: 'POST', body });
-    if (response.status === 202) {
-      wifiPassword.value = '';
-      wifiFeedback.textContent = '';
-      setWifiStatus('Đang thử kết nối Wi-Fi…');
-    } else {
-      wifiFeedback.textContent = response.text || 'ESP32 từ chối cấu hình Wi-Fi.';
-    }
-  } catch {
-    wifiFeedback.textContent = 'Chưa nhận được phản hồi. Kiểm tra trạng thái Wi-Fi trước khi gửi lại.';
-  } finally {
-    sendingWifiSettings = false;
-    refreshWifiSettings();
-  }
-});
+let historyKey = '';
+let mqttClient = null;
+let mqttReady = false;
+let mqttSecure = false;
+let mqttStatus = 'Đang kết nối MQTT…';
+let online = false;
+let lastHeartbeat = null;
+let espReportedOffline = false;
+let slots = null;
+let barrier = null;
+let gateRequestId = 0;
+let gateTimeout = null;
+let wifiRequestId = 0;
+let wifiTimeout = null;
 
 function showView() {
   const settingsOpen = window.location.hash === '#settings';
@@ -141,68 +90,316 @@ function showView() {
   const inactiveLink = settingsOpen ? dashboardLink : settingsLink;
   activeLink.setAttribute('aria-current', 'page');
   inactiveLink.removeAttribute('aria-current');
-  if (settingsOpen) refreshWifiSettings();
-  else drawTraffic();
+  if (!settingsOpen) drawTraffic();
 }
 
-window.addEventListener('hashchange', showView);
-setInterval(refreshWifiSettings, 1500);
+function renderParking() {
+  const liveSlots = online ? slots : null;
+  const cars = liveSlots?.filter(Boolean).length;
+  total.textContent = liveSlots?.length ?? '–';
+  occupied.textContent = cars ?? '–';
+  free.textContent = liveSlots ? liveSlots.length - cars : '–';
+  barrierState.textContent = online && barrier
+    ? (barrier === 'OPEN' ? 'Mở' : 'Đóng') : 'Chưa có dữ liệu';
 
-function updateStatus(online, parkingMessage) {
-  const connectionMessage = online ? 'Online' : 'Offline';
-  if (statusText.textContent !== connectionMessage) {
-    statusText.dataset.state = online ? 'online' : 'offline';
-    statusText.textContent = connectionMessage;
+  if (!liveSlots) {
+    slotList.textContent = 'Chưa nhận dữ liệu cảm biến.';
+    return;
   }
-  if (parkingStatus.textContent !== parkingMessage) parkingStatus.textContent = parkingMessage;
-}
-
-function showUnavailable(message) {
-  total.textContent = '–';
-  occupied.textContent = '–';
-  free.textContent = '–';
-  updateStatus(false, message);
+  const fragment = document.createDocumentFragment();
+  for (const [index, hasCar] of liveSlots.entries()) {
+    const card = document.createElement('div');
+    card.className = 'slot-card';
+    card.dataset.occupied = String(Boolean(hasCar));
+    const title = document.createElement('strong');
+    title.textContent = `Ô ${index + 1}`;
+    const state = document.createElement('span');
+    state.textContent = hasCar ? 'Có xe' : 'Trống';
+    card.append(title, state);
+    fragment.append(card);
+  }
+  slotList.replaceChildren(fragment);
 }
 
 function updateGateButton() {
-  gateButton.disabled = !gateAvailable || sendingGateRequest || gateRequestId !== 0 || deviceGatePending;
+  gateButton.disabled = !online || gateRequestId !== 0 || wifiRequestId !== 0;
 }
 
-function updateGateControl(data) {
-  gateAvailable = Boolean(data?.gateControl);
-  deviceGatePending = Boolean(data?.gatePending);
-  if (gateRequestId && data?.gateAck === gateRequestId) {
-    gateFeedback.textContent = 'Uno đã nhận lệnh mở.';
-    gateRequestId = 0;
-  } else if (gateRequestId && (data?.gateExpired === gateRequestId || Date.now() >= gateWaitUntil)) {
-    gateFeedback.textContent = 'Chưa nhận được xác nhận từ Uno.';
-    gateRequestId = 0;
+function finishGateRequest(message) {
+  clearTimeout(gateTimeout);
+  gateRequestId = 0;
+  gateFeedback.textContent = message;
+  updateGateButton();
+}
+
+function renderConnection() {
+  const wasOnline = online;
+  const mqttConnected = Boolean(mqttReady && mqttClient?.connected);
+  online = mqttConnected && Boolean(lastHeartbeat && performance.now() - lastHeartbeat.receivedAt < heartbeatTimeoutMs);
+  const connectionLabel = online ? 'Online' : 'Offline';
+  if (statusText.textContent !== connectionLabel) {
+    statusText.textContent = connectionLabel;
+    statusText.dataset.state = online ? 'online' : 'offline';
   }
-  updateGateButton();
-}
 
-gateButton.addEventListener('click', async () => {
-  if (gateButton.disabled) return;
-  sendingGateRequest = true;
-  updateGateButton();
-  gateFeedback.textContent = 'Đang gửi lệnh mở…';
-  try {
-    const response = await fetch('/api/gate/open', { method: 'POST' });
-    if (!response.ok) {
-      gateFeedback.textContent = await response.text();
-      return;
+  let message = mqttStatus;
+  if (mqttConnected) {
+    if (online) {
+      message = slots ? (slots.every(Boolean) ? 'Bãi đã đầy' : 'Bãi còn chỗ') : 'ESP32 đã kết nối. Đang chờ cảm biến.';
+    } else {
+      message = espReportedOffline || lastHeartbeat
+        ? 'ESP32 đã mất kết nối.' : 'MQTT đã kết nối. Đang chờ tín hiệu ESP32…';
     }
-    const data = await response.json();
-    if (!Number.isInteger(data.id) || data.id <= 0) throw new Error('Invalid command ID');
-    gateRequestId = data.id;
-    gateWaitUntil = Date.now() + 6000;
-    gateFeedback.textContent = 'Đang chờ Uno xác nhận…';
-  } catch {
-    gateFeedback.textContent = 'Chưa xác nhận được lệnh mở. Kiểm tra trạng thái thanh chắn.';
-  } finally {
-    sendingGateRequest = false;
-    updateGateButton();
   }
+  if (parkingStatus.textContent !== message) parkingStatus.textContent = message;
+  const wifiMessage = online ? 'ESP32 đã kết nối Wi-Fi' : 'Chưa xác nhận kết nối Wi-Fi';
+  if (wifiStatus.textContent !== wifiMessage) wifiStatus.textContent = wifiMessage;
+  wifiNetwork.textContent = online && lastHeartbeat.ssid ? lastHeartbeat.ssid : '–';
+  wifiAddress.textContent = online ? lastHeartbeat.ip : '–';
+  wifiFields.disabled = !online || !mqttSecure || !lastHeartbeat?.wifiNonce || wifiRequestId !== 0;
+  let hint = 'Chọn mạng 2,4 GHz có Internet. Để trống mật khẩu nếu mạng mở.';
+  if (!online) hint = 'Cần kết nối ESP32 với MQTT trước khi đổi Wi-Fi từ trang web.';
+  else if (!mqttSecure) hint = 'Kết nối MQTT qua WSS để gửi mật khẩu Wi-Fi.';
+  else if (!lastHeartbeat.wifiNonce) hint = 'Nạp phiên bản firmware ESP32 hỗ trợ đổi Wi-Fi từ trang web.';
+  if (wifiHint.textContent !== hint) wifiHint.textContent = hint;
+
+  if (wasOnline !== online) renderParking();
+  if (!online && gateRequestId) finishGateRequest('Mất kết nối khi đang chờ Uno xác nhận.');
+  updateGateButton();
+}
+
+function setMqttStatus(message) {
+  mqttStatus = message;
+  renderConnection();
+}
+
+function resetMqttState() {
+  mqttReady = false;
+  lastHeartbeat = null;
+  espReportedOffline = false;
+  slots = null;
+  barrier = null;
+}
+
+function disconnectMqtt(message) {
+  const client = mqttClient;
+  mqttClient = null;
+  mqttSecure = false;
+  client?.end(true);
+  resetMqttState();
+  setMqttStatus(message);
+}
+
+function connectMqtt({ url, username, password }) {
+  setMqttStatus('Đang kết nối MQTT…');
+  loadHistory(url, username);
+  if (!window.mqtt?.connect) {
+    setMqttStatus('Thiếu thư viện MQTT.js trong thư mục vendor.');
+    return;
+  }
+  let client;
+  try {
+    client = window.mqtt.connect(url, {
+      clientId: 'parking_web_' + Math.random().toString(16).slice(2, 12),
+      username,
+      password,
+      protocolVersion: 4,
+      clean: true,
+      keepalive: 15,
+      connectTimeout: 10_000,
+      reconnectPeriod: reconnectPeriodMs,
+      reconnectOnConnackError: true,
+      resubscribe: false,
+      queueQoSZero: false
+    });
+  } catch {
+    setMqttStatus('Không mở được kết nối WebSocket. Kiểm tra địa chỉ MQTT.');
+    return;
+  }
+  mqttClient = client;
+  mqttSecure = url.startsWith('wss:');
+  renderConnection();
+
+  client.on('connect', () => {
+    if (client !== mqttClient) return;
+    resetMqttState();
+    setMqttStatus('Đã kết nối broker. Đang đăng ký dữ liệu…');
+    const subscriptions = Object.values(topics);
+    client.subscribe(subscriptions, { qos: 1 }, (error, granted) => {
+      if (client !== mqttClient || !client.connected) return;
+      mqttReady = !error && granted?.length === subscriptions.length && granted.every(({ qos }) => qos <= 2);
+      setMqttStatus(mqttReady
+        ? 'Đã kết nối broker MQTT.'
+        : 'Broker từ chối đăng ký dữ liệu. Kiểm tra quyền subscribe của tài khoản web.');
+    });
+  });
+  client.on('message', (topic, payload, packet) => {
+    if (client === mqttClient && client.connected) handleMqttMessage(topic, payload, packet);
+  });
+  client.on('close', () => {
+    if (client !== mqttClient) return;
+    resetMqttState();
+    setMqttStatus('Mất kết nối MQTT. Đang chờ kết nối lại…');
+  });
+  client.on('reconnect', () => {
+    if (client === mqttClient) setMqttStatus('Đang kết nối lại MQTT…');
+  });
+  client.on('error', error => {
+    if (client !== mqttClient) return;
+    if ([2, 4, 5].includes(error.code)) {
+      disconnectMqtt('Broker từ chối kết nối. Kiểm tra cấu hình MQTT của trang.');
+    } else if (!client.connected) {
+      setMqttStatus('Không kết nối được broker MQTT. Kiểm tra mạng và địa chỉ WebSocket.');
+    }
+  });
+}
+
+function parseMqttUrl(value) {
+  const url = new URL(value);
+  if (!['wss:', 'ws:'].includes(url.protocol) || url.username || url.password || url.hash ||
+      (window.location.protocol === 'https:' && url.protocol === 'ws:')) throw new Error('Invalid MQTT URL');
+  if (url.pathname === '/') url.pathname = '/mqtt';
+  return url.href;
+}
+
+function startMqtt() {
+  let config = window.parkingMqttConfig;
+  if (!config?.username && !config?.password) {
+    try {
+      config = JSON.parse(localStorage.getItem(mqttStorageKey));
+    } catch { /* The browser may block storage when opened as a local file. */ }
+  }
+  if (typeof config?.username !== 'string' || !config.username.trim() ||
+      typeof config.password !== 'string' || !config.password) {
+    setMqttStatus('Trang chưa có cấu hình MQTT.');
+    return;
+  }
+
+  let url;
+  try {
+    url = parseMqttUrl(config.url);
+  } catch {
+    setMqttStatus('Địa chỉ MQTT của trang không hợp lệ.');
+    return;
+  }
+  connectMqtt({ url, username: config.username.trim(), password: config.password });
+}
+
+function decodeSsid(hex) {
+  if (typeof hex !== 'string' || !/^(?:[\dA-Fa-f]{2}){1,32}$/.test(hex)) return '';
+  return new TextDecoder().decode(Uint8Array.from(hex.match(/.{2}/g), part => parseInt(part, 16)));
+}
+
+function finishWifiRequest(message) {
+  clearTimeout(wifiTimeout);
+  wifiRequestId = 0;
+  wifiFeedback.textContent = message;
+  renderConnection();
+}
+
+wifiForm.addEventListener('submit', event => {
+  event.preventDefault();
+  renderConnection();
+  if (wifiFields.disabled) return;
+
+  const encoder = new TextEncoder();
+  const ssid = encoder.encode(wifiSsid.value);
+  const password = wifiPassword.value;
+  if (ssid.length < 1 || ssid.length > 32 || ssid.includes(0)) {
+    wifiFeedback.textContent = 'Tên Wi-Fi phải dài từ 1 đến 32 byte.';
+    return;
+  }
+  if (password && !/^(?:[ -~]{8,63}|[\da-fA-F]{64})$/.test(password)) {
+    wifiFeedback.textContent = 'Mật khẩu cần 8–63 ký tự ASCII hoặc 64 ký tự hex.';
+    return;
+  }
+
+  const id = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+  const key = encoder.encode(password);
+  // Frame: session nonce (LE32), request ID (LE32), SSID length, SSID, password.
+  const payload = new Uint8Array(9 + ssid.length + key.length);
+  const header = new DataView(payload.buffer);
+  header.setUint32(0, lastHeartbeat.wifiNonce, true);
+  header.setUint32(4, id, true);
+  payload[8] = ssid.length;
+  payload.set(ssid, 9);
+  payload.set(key, 9 + ssid.length);
+  wifiPassword.value = '';
+  wifiRequestId = id;
+  wifiFeedback.textContent = 'Đã gửi yêu cầu. Đang chờ ESP32 thử Wi-Fi mới…';
+  wifiTimeout = setTimeout(() => finishWifiRequest('Chưa nhận được kết quả. Kiểm tra quyền MQTT và kết nối ESP32.'), wifiRequestTimeoutMs);
+  renderConnection();
+  mqttClient.publish(wifiCommandTopic, payload, { qos: 0, retain: false }, error => {
+    if (error && wifiRequestId === id) finishWifiRequest('Không gửi được yêu cầu đổi Wi-Fi.');
+  });
+});
+
+function handleMqttMessage(topic, payload, packet) {
+  let data;
+  try { data = JSON.parse(payload.toString()); }
+  catch { return; }
+  if (!data || typeof data !== 'object') return;
+
+  switch (topic) {
+    case topics.status:
+      if (data.status === 'offline') {
+        espReportedOffline = true;
+        lastHeartbeat = null;
+        renderConnection();
+      }
+      break;
+    case topics.heartbeat:
+      // Retained status can survive an ESP or broker restart. A fresh heartbeat confirms Wi-Fi.
+      if (packet.retain || typeof data.ip !== 'string' || !data.ip || data.ip === '0.0.0.0') break;
+      espReportedOffline = false;
+      const wifiNonce = Number.isInteger(data.wifi_nonce) && data.wifi_nonce > 0 && data.wifi_nonce <= 0xffffffff
+        ? data.wifi_nonce : 0;
+      lastHeartbeat = { ip: data.ip, ssid: decodeSsid(data.ssid_hex), wifiNonce, receivedAt: performance.now() };
+      if (wifiRequestId && data.wifi_change_id === wifiRequestId) {
+        if (data.wifi_change_status === 'saved') {
+          finishWifiRequest('ESP32 đã kết nối và lưu Wi-Fi mới.');
+        } else if (data.wifi_change_status === 'failed') {
+          finishWifiRequest('Đổi Wi-Fi thất bại. ESP32 đã giữ lại cấu hình Wi-Fi cũ.');
+        }
+      }
+      renderConnection();
+      break;
+    case topics.slots:
+      if (!Array.isArray(data.slots) || data.slots.length !== 4 ||
+          !data.slots.every(value => [0, 1, true, false].includes(value))) break;
+      slots = data.slots;
+      if (online) {
+        renderParking();
+        renderConnection();
+      }
+      break;
+    case topics.barrier:
+      if (!['OPEN', 'CLOSE'].includes(data.state)) break;
+      barrier = data.state;
+      if (online) renderParking();
+      break;
+    case topics.event:
+      if (!packet.retain) recordParkingEvent(data);
+      break;
+    case topics.gateAck:
+      if (!packet.retain && gateRequestId && data.id === gateRequestId && data.status === 'received') {
+        finishGateRequest('Uno đã nhận lệnh mở.');
+      }
+      break;
+  }
+}
+
+gateButton.addEventListener('click', () => {
+  renderConnection();
+  if (gateButton.disabled) return;
+  const id = 1 + Math.floor(Math.random() * 0x7fffffff);
+  gateRequestId = id;
+  gateFeedback.textContent = 'Đang chờ Uno xác nhận…';
+  updateGateButton();
+  gateTimeout = setTimeout(() => finishGateRequest('Chưa nhận xác nhận từ Uno. Kiểm tra quyền gửi lệnh MQTT.'), 6000);
+  mqttClient.publish(gateCommandTopic, JSON.stringify({ command: 'OPEN', id }), { qos: 0, retain: false }, error => {
+    if (error && gateRequestId === id) finishGateRequest('Không gửi được lệnh mở thanh chắn.');
+  });
 });
 
 trafficRange.addEventListener('change', () => {
@@ -359,36 +556,68 @@ function displayTraffic(tickets, dayStart) {
   updateTrafficHour();
 }
 
-function showHistoryUnavailable(historyText, trafficText) {
-  loadedHistory = '';
-  historyRows.replaceChildren();
-  historySummary.textContent = historyText;
-  if (traffic) {
-    traffic = null;
-    drawTraffic();
-  }
-  trafficMessage.hidden = false;
-  trafficMessage.textContent = trafficText;
-  arrivalCount.textContent = '–';
-  departureCount.textContent = '–';
-  trafficMinimum.textContent = '–';
-  trafficMaximum.textContent = '–';
-  trafficAverage.textContent = '–';
+function dayStartVietnam() {
+  const now = Math.floor(Date.now() / 1000);
+  return Math.floor((now + vietnamOffsetSeconds) / secondsPerDay) * secondsPerDay - vietnamOffsetSeconds;
 }
 
-window.addEventListener('resize', drawTraffic);
-
-function displayHistory(csv, dayStart, hourlyFee) {
-  const tickets = new Map();
-  for (const line of csv.split('\n')) {
-    const fields = /^([0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20}),(\d{10}),(0|\d{10}),(\d+),OK$/.exec(line.trim());
-    if (!fields) continue;
-    const [, uid, enteredAt, exitedAt, amount] = fields;
-    const entered = Number(enteredAt);
-    const exited = Number(exitedAt);
-    if (exited && exited < entered) continue;
-    tickets.set(`${uid}/${enteredAt}`, { uid, entered, exited, amount: Number(amount) });
+function loadHistory(url, username) {
+  historyKey = 'parking.history.v1/' + JSON.stringify([url, username]);
+  tickets.clear();
+  historyWarning.hidden = true;
+  try {
+    const saved = JSON.parse(localStorage.getItem(historyKey) || '[]');
+    for (const ticket of saved.slice(-historyLimit)) {
+      if (!ticket || typeof ticket.uid !== 'string' || !Number.isSafeInteger(ticket.entered) ||
+          !Number.isSafeInteger(ticket.exited) || !Number.isFinite(ticket.amount)) continue;
+      tickets.set(ticket.uid + '/' + ticket.entered, ticket);
+    }
+  } catch {
+    historyWarning.hidden = false;
   }
+  displayHistory();
+}
+
+function parseEventTime(value, fallback) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) return fallback;
+  const parsed = Date.parse(value.replace(' ', 'T') + '+07:00') / 1000;
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function recordParkingEvent(data) {
+  if (typeof data.uid !== 'string' || !/^(?:[\dA-F]{8}|[\dA-F]{14}|[\dA-F]{20})$/.test(data.uid) ||
+      !['IN', 'OUT'].includes(data.event)) return;
+
+  const now = Math.floor(Date.now() / 1000);
+  const duration = Number.isSafeInteger(data.duration_sec) ? Math.min(now, Math.max(0, data.duration_sec)) : 0;
+  let entered;
+  let exited = 0;
+  let amount = 0;
+  if (data.event === 'IN') {
+    entered = parseEventTime(data.time_in, now);
+    if (tickets.has(data.uid + '/' + entered)) return;
+  } else {
+    exited = parseEventTime(data.time_out, now);
+    const openTicket = [...tickets.values()].reverse().find(ticket =>
+      ticket.uid === data.uid && !ticket.exited && ticket.entered <= exited);
+    entered = openTicket?.entered ?? Math.min(exited, parseEventTime(data.time_in, exited - duration));
+    amount = Math.max(1, Math.ceil((duration || exited - entered) / secondsPerHour)) * hourlyFee;
+  }
+  const key = data.uid + '/' + entered;
+  tickets.delete(key);
+  tickets.set(key, { uid: data.uid, entered, exited, amount });
+  if (tickets.size > historyLimit) tickets.delete(tickets.keys().next().value);
+  try {
+    localStorage.setItem(historyKey, JSON.stringify([...tickets.values()]));
+    historyWarning.hidden = true;
+  } catch {
+    historyWarning.hidden = false;
+  }
+  displayHistory();
+}
+
+function displayHistory() {
+  const dayStart = dayStartVietnam();
   displayTraffic(tickets.values(), dayStart);
   const visibleTickets = [...tickets.values()]
     .filter(ticket => !ticket.exited || (ticket.exited >= dayStart && ticket.exited < dayStart + secondsPerDay))
@@ -415,57 +644,17 @@ function displayHistory(csv, dayStart, hourlyFee) {
   historySummary.textContent = `${date} · ${summary} · ${moneyFormat.format(hourlyFee)} mỗi giờ bắt đầu`;
 }
 
-async function refreshHistory(data) {
-  historyWarning.hidden = !data.historyIncomplete;
-  if (data.dayStart === 0) {
-    const message = 'Đang đồng bộ giờ từ thiết bị…';
-    showHistoryUnavailable(message, message);
-    const response = await fetch('/api/time', {
-      method: 'POST', body: new URLSearchParams({ epoch: Math.floor(Date.now() / 1000) })
-    });
-    if (!response.ok) showHistoryUnavailable('Kiểm tra ngày giờ để đồng bộ vé xe.', 'Kiểm tra ngày giờ để đồng bộ thống kê.');
-    return;
-  }
 
-  const version = `${data.dayStart}/${data.historyVersion}`;
-  if (version !== loadedHistory) {
-    const response = await fetch('/api/history', { cache: 'no-store' });
-    if (!response.ok) throw new Error(response.status);
-    displayHistory(await response.text(), data.dayStart, data.hourlyFee);
-    loadedHistory = version;
-  }
-  updateTrafficHour();
-}
+window.addEventListener('hashchange', showView);
+window.addEventListener('resize', drawTraffic);
+document.addEventListener('visibilitychange', renderConnection);
+setInterval(() => {
+  if (online) renderConnection();
+  if (traffic.dayStart !== dayStartVietnam()) displayHistory();
+  else updateTrafficHour();
+}, 1000);
 
-async function refresh() {
-  try {
-    const response = await fetch('/api/status', { cache: 'no-store' });
-    if (!response.ok) throw new Error(response.status);
-    const data = await response.json();
-    updateGateControl(data);
-    if (data.online) {
-      total.textContent = data.total;
-      occupied.textContent = data.occupied;
-      free.textContent = data.total - data.occupied;
-      const full = data.occupied === data.total;
-      updateStatus(true, full ? 'Bãi đã đầy' : 'Bãi còn chỗ');
-    } else {
-      showUnavailable('Đang chờ dữ liệu từ Uno');
-    }
-    try {
-      await refreshHistory(data);
-    } catch {
-      showHistoryUnavailable('Không tải được vé gửi xe.', 'Không tải được thống kê.');
-    }
-  } catch {
-    updateGateControl(null);
-    showUnavailable('Mất kết nối với ESP');
-    if (!traffic) showHistoryUnavailable('Không tải được vé gửi xe.', 'Không tải được thống kê.');
-    loadedHistory = '';
-  } finally {
-    setTimeout(refresh, 1000);
-  }
-}
-
+displayHistory();
 showView();
-refresh();
+renderConnection();
+startMqtt();

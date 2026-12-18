@@ -394,8 +394,49 @@ h2 {
 }
 
 .management,
-.history {
+.history,
+.slots-panel {
   margin-top: 1.125rem;
+}
+
+.slots-panel {
+  padding: 1rem 1.25rem;
+}
+
+.slot-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .6rem;
+  margin-top: .75rem;
+}
+
+.slot-card {
+  padding: .75rem;
+  border: 1px solid var(--rule);
+  border-radius: .6rem;
+  background: #fff;
+  text-align: center;
+}
+
+.slot-card[data-occupied="true"] {
+  border-color: #db9999;
+  background: #fff0f0;
+}
+
+.slot-card[data-occupied="false"] {
+  border-color: #a4d39a;
+  background: #f0ffed;
+}
+
+.slot-card strong,
+.slot-card span {
+  display: block;
+}
+
+.slot-card span {
+  margin-top: .25rem;
+  color: var(--muted);
+  font-size: .75rem;
 }
 
 .history {
@@ -529,12 +570,12 @@ dd {
   margin-top: .65rem;
 }
 
-.wifi-settings {
+.connection-settings {
   width: min(100%, 42rem);
   padding: 1.25rem;
 }
 
-.wifi-settings h2 {
+.connection-settings h2 {
   font-size: 1.05rem;
 }
 
@@ -553,22 +594,21 @@ dd {
   overflow-wrap: anywhere;
 }
 
-#wifi-fields {
+.settings-form {
   display: grid;
   gap: .45rem;
   min-width: 0;
-  margin: 0;
-  padding: .75rem 0 0;
+  margin: .85rem 0;
+  padding: 0;
   border: 0;
 }
 
-#wifi-fields legend,
-#wifi-fields label {
+.settings-form label {
   font-size: .85rem;
   font-weight: 600;
 }
 
-#wifi-fields input {
+.settings-form input {
   width: 100%;
   padding: .55rem .625rem;
   border: 1px solid #9b91a4;
@@ -578,12 +618,13 @@ dd {
   font: inherit;
 }
 
-#wifi-fields input:disabled {
-  background: #eee7f7;
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
 }
 
-#wifi-fields button {
-  justify-self: start;
+.form-actions button {
   min-height: 2.5rem;
   margin-top: .35rem;
   padding: .4rem .85rem;
@@ -595,22 +636,21 @@ dd {
   cursor: pointer;
 }
 
-#wifi-fields button:disabled {
+.form-actions button:disabled {
   background: #e5dbf0;
   color: var(--muted);
   cursor: default;
 }
 
-#wifi-password-hint,
-#wifi-access,
-#wifi-feedback {
+#wifi-hint,
+#wifi-feedback,
+.connection-settings > p {
   color: var(--muted);
   font-size: .8rem;
 }
 
-#wifi-access,
 #wifi-feedback:not(:empty) {
-  margin-top: .75rem;
+  margin: .75rem 0;
 }
 
 @media (max-width: 43rem) {
@@ -649,6 +689,15 @@ dd {
 
   .workspace {
     padding: .75rem;
+  }
+
+  .system-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .slot-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .dashboard-grid {
