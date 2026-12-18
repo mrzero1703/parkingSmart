@@ -566,6 +566,24 @@ dd {
   cursor: default;
 }
 
+#barrier-state {
+  display: inline-block;
+  padding: .15rem .45rem;
+  border-radius: .4rem;
+  background: #eee7f7;
+  color: var(--muted);
+}
+
+#barrier-state[data-state="OPEN"] {
+  background: #d6f7c3;
+  color: #173710;
+}
+
+#barrier-state[data-state="CLOSE"] {
+  background: #fbe0e0;
+  color: #7e2d41;
+}
+
 #gate-feedback:not(:empty) {
   margin-top: .65rem;
 }
@@ -647,6 +665,69 @@ dd {
 .connection-settings > p {
   color: var(--muted);
   font-size: .8rem;
+}
+
+.history-filter,
+.history-footer,
+.history-pages:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .65rem;
+}
+
+.history-filter {
+  margin: 0 0 .85rem;
+}
+
+.history-filter label {
+  display: grid;
+  gap: .25rem;
+  font-size: .8rem;
+  font-weight: 600;
+}
+
+.history-filter input,
+.history-filter button,
+.history-pages button {
+  min-height: 2rem;
+  padding: .375rem .625rem;
+  border: 1px solid var(--rule);
+  border-radius: .5rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+
+.history-filter input[type="search"] {
+  width: min(12rem, 100%);
+}
+
+.history-filter button {
+  background: var(--active);
+  color: #fff;
+}
+
+.history-filter button,
+.history-pages button {
+  cursor: pointer;
+  font-size: .8rem;
+  font-weight: 600;
+}
+
+.history-pages button:disabled {
+  opacity: .6;
+  cursor: default;
+}
+
+.history-footer {
+  justify-content: space-between;
+}
+
+#history-source {
+  margin-top: .15rem;
+  color: var(--muted);
+  font-size: .75rem;
 }
 
 #wifi-feedback:not(:empty) {

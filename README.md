@@ -32,7 +32,40 @@ Tạo một tài khoản cho ESP32 và một tài khoản cho web trong **Access
 | Web điều khiển thanh chắn | Publish | `parking/cmd/barrier` |
 | Web được phép đổi Wi-Fi | Publish | `parking/cmd/wifi` |
 
-Nút **Mở thanh chắn** đợi xác nhận từ Uno. Quyền gửi lệnh do broker thực thi. Dữ liệu vé và biểu đồ được xây dựng từ các sự kiện mà trình duyệt nhận được và lưu trong bộ nhớ cục bộ của trình duyệt. Các lượt phát khi trang mất kết nối có thể thiếu. Phí mặc định là 5.000 ₫ mỗi giờ bắt đầu.
+Nút **Mở thanh chắn** đợi xác nhận từ Uno. Quyền gửi lệnh do broker thực thi. Mục **Thanh chắn** hiển thị **Đang mở** hoặc **Đã đóng** theo trạng thái servo do Uno gửi. Uno gửi trạng thái khi khởi động, khi thay đổi và mỗi giây để ESP32 có thể đồng bộ lại sau khi kết nối. Nếu quá 5 giây chưa có báo cáo từ Uno, trang hiện **Chưa có dữ liệu**. Nạp lại cả hai sketch để dùng tính năng này. Phí mặc định là 5.000 ₫ mỗi giờ bắt đầu.
+
+## Lưu và tra cứu vé xe bằng SQLite
+
+Tiến trình Python nhận `parking/event` từ EMQX và lưu mã thẻ, thời gian vào, thời gian ra, thời lượng và phí trong `database/parking.sqlite3`. Có thể đóng trang web trong khi tiến trình này đang chạy. Trên trang, chọn **Ngày gửi xe**, nhập phần đầu mã thẻ nếu cần, rồi bấm **Tra cứu**. Kết quả gồm các vé có thời gian gửi giao với ngày đã chọn và được phân trang theo giờ Việt Nam.
+
+### Chuẩn bị và chạy tiến trình lưu dữ liệu
+
+1. Tạo tài khoản MQTT riêng cho tiến trình lưu dữ liệu. Điền tài khoản trong `database/config.json`. Nếu chưa có tệp này, sao chép [config.example.json](database/config.example.json). Cấp quyền topic cho tiến trình và tài khoản web như sau. [Phân quyền topic trong EMQX Cloud](https://docs.emqx.com/en/cloud/latest/deployments/default_authz.html).
+
+   | Tài khoản | Quyền | Topic |
+   | --- | --- | --- |
+   | Tiến trình SQLite | Subscribe | `parking/event`, `parking/history/query` |
+   | Tiến trình SQLite | Publish | `parking/history/result` |
+   | Web có quyền đọc vé | Publish | `parking/history/query` |
+   | Web có quyền đọc vé | Subscribe | `parking/history/result` |
+
+2. Dùng Python 3.10 trở lên. Tại thư mục Parking, cài thư viện một lần rồi chạy tiến trình.
+
+   ```powershell
+   python -m venv database/.venv
+   .\database\.venv\Scripts\python.exe -m pip install -r database/requirements.txt
+   .\database\.venv\Scripts\python.exe database/mqtt_store.py
+   ```
+
+3. Đặt `historyDatabase: true` trong `parkingWeb.config.js` và tải lại trang. Khi kết quả đến từ database, bảng hiển thị **Dữ liệu SQLite**. Khi tiến trình SQLite chưa sẵn sàng, trang vẫn cho tra cứu các vé có trong bộ nhớ của trình duyệt.
+
+Để truy vấn trực tiếp tệp SQLite theo ngày và mã thẻ, chạy lệnh sau. Bỏ `--uid` để xem tất cả mã thẻ trong ngày, hoặc thêm `--offset 25` để lấy trang tiếp theo.
+
+```powershell
+python -X utf8 database/mqtt_store.py --date 2026-12-18 --uid A1B2
+```
+
+Để ghi đầy đủ các sự kiện MQTT đến broker, giữ tiến trình SQLite chạy trong thời gian vận hành bãi xe. Lịch sử cũ lưu riêng trong từng trình duyệt vẫn có thể tra cứu ở chế độ dữ liệu trình duyệt khi `historyDatabase` để `false`.
 
 ## Đổi Wi-Fi từ trang web
 

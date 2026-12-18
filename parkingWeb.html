@@ -102,7 +102,7 @@
             </dl>
             <div class="gate-control">
               <p id="parking-status">Chưa kết nối MQTT.</p>
-              <p>Thanh chắn: <strong id="barrier-state">Chưa có dữ liệu</strong></p>
+              <p role="status">Thanh chắn: <strong id="barrier-state" data-state="UNKNOWN">Chưa có dữ liệu</strong></p>
               <button id="gate-open-button" type="button" disabled>Mở thanh chắn</button>
             </div>
           </div>
@@ -116,9 +116,14 @@
           </div>
         </section>
 
-        <section class="panel history" aria-label="Vé gửi xe trong ngày">
-          <div class="ticket-table-scroll" tabindex="0" role="region" aria-label="Bảng vé gửi xe trong ngày">
-            <table id="history-table" aria-label="Vé gửi xe trong ngày">
+        <section class="panel history" aria-label="Lịch sử gửi xe">
+          <form id="history-form" class="history-filter">
+            <label for="history-date">Ngày gửi xe<input id="history-date" type="date" required></label>
+            <label for="history-uid">Mã thẻ<input id="history-uid" type="search" maxlength="20" pattern="[0-9A-Fa-f]{1,20}" autocomplete="off" spellcheck="false"></label>
+            <button type="submit">Tra cứu</button>
+          </form>
+          <div class="ticket-table-scroll" tabindex="0" role="region" aria-label="Bảng vé gửi xe">
+            <table id="history-table" aria-label="Vé gửi xe">
               <thead>
                 <tr>
                   <th scope="col">STT</th>
@@ -131,7 +136,16 @@
               <tbody id="history-rows"></tbody>
             </table>
           </div>
-          <p id="history-summary">Đang tải vé gửi xe…</p>
+          <div class="history-footer">
+            <div>
+              <p id="history-summary">Đang tải vé gửi xe…</p>
+              <p id="history-source" role="status"></p>
+            </div>
+            <nav id="history-pages" class="history-pages" aria-label="Trang kết quả" hidden>
+              <button id="history-prev" type="button" disabled>Trang trước</button>
+              <button id="history-next" type="button" disabled>Trang sau</button>
+            </nav>
+          </div>
           <p id="history-warning" role="status" hidden>Trình duyệt không lưu được lịch sử. Dữ liệu hiện có sẽ mất khi đóng trang.</p>
         </section>
       </div>

@@ -4,6 +4,12 @@ parkingESP/parking_secrets.h
 # Deployment-specific MQTT credentials for the browser
 /parkingWeb.config.js
 
+# SQLite data and MQTT credentials for the collector
+/database/config.json
+/database/*.sqlite3*
+/database/__pycache__/
+/database/.venv/
+
 # IDE/OS
 .vscode/
 .DS_Store

@@ -32,8 +32,9 @@ const uint8_t ESP_I2C_ADDRESS = 0x08;
 
 const int GOC_DONG = 130;
 const int GOC_MO   = 30;
-const unsigned int DO_TRE_SERVO = 0;               
-const unsigned long THOI_GIAN_MO_BARRIER_MS = 5000; 
+const unsigned int DO_TRE_SERVO = 0;
+const unsigned long THOI_GIAN_MO_BARRIER_MS = 5000;
+const unsigned long BARRIER_REPORT_INTERVAL_MS = 1000;
 
 
 #define SENSOR_ACTIVE_LEVEL LOW
@@ -60,6 +61,7 @@ Servo barrierServo;
 PhienGuiXe danhSachXe[MAX_XE_DANG_GUI];
 
 int gocHienTai = GOC_DONG;
+unsigned long lastBarrierReportMs = 0;
 uint8_t lastSensorState = 0;
 uint8_t candidateSensorState = 0;
 unsigned long sensorCandidateSince = 0;
@@ -120,14 +122,19 @@ byte sendPacket(const uint8_t *data, uint8_t size) {
   return error;
 }
 
-void sendServoState(uint8_t state) {
-  uint8_t packet[1] = {state};
-  byte error = sendPacket(packet, 1);
+void sendServoState() {
+  lastBarrierReportMs = millis();
+  const uint8_t state = gocHienTai == GOC_MO ? PACKET_OPEN : PACKET_CLOSE;
+  byte error = sendPacket(&state, 1);
 
   if (error != 0) {
-    Serial.print(F("Gui lenh servo loi, ma="));
+    Serial.print(F("Gui trang thai thanh chan loi, ma="));
     Serial.println(error);
   }
+}
+
+void reportBarrierPeriodically() {
+  if (millis() - lastBarrierReportMs >= BARRIER_REPORT_INTERVAL_MS) sendServoState();
 }
 
 void sendSensorStateToEsp(uint8_t state) {
@@ -189,17 +196,18 @@ void khoiTaoServo() {
   barrierServo.attach(SERVO_PIN);
   barrierServo.write(gocHienTai);
   delay(500);
+  sendServoState();
 }
 
 void moBarrier() {
   quayServoCham(GOC_MO, DO_TRE_SERVO);
-  sendServoState(PACKET_OPEN);
+  sendServoState();
   Serial.println(F("Barrier: MO"));
 }
 
 void dongBarrier() {
   quayServoCham(GOC_DONG, DO_TRE_SERVO);
-  sendServoState(PACKET_CLOSE);
+  sendServoState();
   Serial.println(F("Barrier: DONG"));
 }
 
@@ -294,6 +302,7 @@ void cho5GiayRoiDongBarrier() {
 
   while (millis() - thoiDiemMoXong < THOI_GIAN_MO_BARRIER_MS) {
     xuLyHongNgoai();
+    reportBarrierPeriodically();
     delay(CHU_KY_QUET_MS);
   }
 
@@ -423,6 +432,7 @@ void setup() {
 
 void loop() {
   xuLyHongNgoai();
+  reportBarrierPeriodically();
   xuLyRfid();
   pollEsp32Command();
   delay(CHU_KY_QUET_MS);

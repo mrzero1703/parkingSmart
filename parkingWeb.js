@@ -9,6 +9,13 @@ const gateFeedback = document.getElementById('gate-feedback');
 const historySummary = document.getElementById('history-summary');
 const historyWarning = document.getElementById('history-warning');
 const historyRows = document.getElementById('history-rows');
+const historyForm = document.getElementById('history-form');
+const historyDate = document.getElementById('history-date');
+const historyUid = document.getElementById('history-uid');
+const historySource = document.getElementById('history-source');
+const historyPages = document.getElementById('history-pages');
+const historyPrev = document.getElementById('history-prev');
+const historyNext = document.getElementById('history-next');
 const arrivalCount = document.getElementById('arrivals');
 const departureCount = document.getElementById('departures');
 const trafficCanvas = document.getElementById('traffic-chart');
@@ -43,12 +50,16 @@ const topics = {
 };
 const gateCommandTopic = 'parking/cmd/barrier';
 const wifiCommandTopic = 'parking/cmd/wifi';
+const historyQueryTopic = 'parking/history/query';
+const historyResultTopic = 'parking/history/result';
+const useHistoryDatabase = window.parkingMqttConfig?.historyDatabase === true;
 const mqttStorageKey = 'parking.mqtt.v1';
 const heartbeatTimeoutMs = 30_000;
 const reconnectPeriodMs = 5_000;
 const wifiRequestTimeoutMs = 90_000;
 const hourlyFee = 5000;
 const historyLimit = 1000;
+const historyPageSize = 25;
 const hoursPerDay = 24;
 const secondsPerHour = 3600;
 const secondsPerDay = hoursPerDay * secondsPerHour;
@@ -68,6 +79,14 @@ let traffic = null;
 let plottedHour = -1;
 let trafficRangeHours = 24;
 let historyKey = '';
+let historyToday = '';
+let historyFilter = { day: '', uid: '', offset: 0 };
+let databaseHistory = null;
+let historySubscribed = false;
+let historyRequestId = '';
+let historyRequestTimer = null;
+let historyRefreshTimer = null;
+let historyNotice = '';
 let mqttClient = null;
 let mqttReady = false;
 let mqttSecure = false;
@@ -99,8 +118,6 @@ function renderParking() {
   total.textContent = liveSlots?.length ?? '–';
   occupied.textContent = cars ?? '–';
   free.textContent = liveSlots ? liveSlots.length - cars : '–';
-  barrierState.textContent = online && barrier
-    ? (barrier === 'OPEN' ? 'Mở' : 'Đóng') : 'Chưa có dữ liệu';
 
   if (!liveSlots) {
     slotList.textContent = 'Chưa nhận dữ liệu cảm biến.';
@@ -119,6 +136,15 @@ function renderParking() {
     fragment.append(card);
   }
   slotList.replaceChildren(fragment);
+}
+
+function renderBarrier() {
+  const state = online && barrier ? barrier : 'UNKNOWN';
+  if (barrierState.dataset.state === state) return;
+  barrierState.dataset.state = state;
+  if (state === 'OPEN') barrierState.textContent = 'Đang mở';
+  else if (state === 'CLOSE') barrierState.textContent = 'Đã đóng';
+  else barrierState.textContent = 'Chưa có dữ liệu';
 }
 
 function updateGateButton() {
@@ -164,6 +190,7 @@ function renderConnection() {
   if (wifiHint.textContent !== hint) wifiHint.textContent = hint;
 
   if (wasOnline !== online) renderParking();
+  renderBarrier();
   if (!online && gateRequestId) finishGateRequest('Mất kết nối khi đang chờ Uno xác nhận.');
   updateGateButton();
 }
@@ -179,6 +206,12 @@ function resetMqttState() {
   espReportedOffline = false;
   slots = null;
   barrier = null;
+  historySubscribed = false;
+  if (databaseHistory || historyRequestId) {
+    cancelHistoryRequest();
+    databaseHistory = null;
+    displayHistory();
+  }
 }
 
 function disconnectMqtt(message) {
@@ -231,6 +264,17 @@ function connectMqtt({ url, username, password }) {
       setMqttStatus(mqttReady
         ? 'Đã kết nối broker MQTT.'
         : 'Broker từ chối đăng ký dữ liệu. Kiểm tra quyền subscribe của tài khoản web.');
+      if (mqttReady && useHistoryDatabase) {
+        client.subscribe(historyResultTopic, { qos: 1 }, (historyError, historyGranted) => {
+          if (client !== mqttClient || !client.connected) return;
+          historySubscribed = !historyError && historyGranted?.[0]?.qos <= 2;
+          if (historySubscribed) requestHistory();
+          else {
+            historyNotice = 'Tài khoản chưa có quyền đọc lịch sử SQLite.';
+            displayHistory();
+          }
+        });
+      }
     });
   });
   client.on('message', (topic, payload, packet) => {
@@ -374,12 +418,15 @@ function handleMqttMessage(topic, payload, packet) {
       }
       break;
     case topics.barrier:
-      if (!['OPEN', 'CLOSE'].includes(data.state)) break;
+      if (!['OPEN', 'CLOSE', 'UNKNOWN'].includes(data.state)) break;
       barrier = data.state;
-      if (online) renderParking();
+      renderBarrier();
       break;
     case topics.event:
       if (!packet.retain) recordParkingEvent(data);
+      break;
+    case historyResultTopic:
+      if (!packet.retain) acceptHistoryResult(data);
       break;
     case topics.gateAck:
       if (!packet.retain && gateRequestId && data.id === gateRequestId && data.status === 'received') {
@@ -524,27 +571,26 @@ function updateTrafficHour() {
   }
 }
 
-function displayTraffic(tickets, dayStart) {
+function ticketTraffic(tickets, dayStart) {
   const arrivals = Array(hoursPerDay).fill(0);
   const departures = Array(hoursPerDay).fill(0);
-  let totalArrivals = 0;
-  let totalDepartures = 0;
-  let lastEventHour = 0;
   for (const ticket of tickets) {
     const arrivedHour = Math.floor((ticket.entered - dayStart) / secondsPerHour);
     if (arrivedHour >= 0 && arrivedHour < hoursPerDay) {
       arrivals[arrivedHour]++;
-      totalArrivals++;
-      lastEventHour = Math.max(lastEventHour, arrivedHour);
     }
     const departedHour = Math.floor((ticket.exited - dayStart) / secondsPerHour);
     if (ticket.exited && departedHour >= 0 && departedHour < hoursPerDay) {
       departures[departedHour]++;
-      totalDepartures++;
-      lastEventHour = Math.max(lastEventHour, departedHour);
     }
   }
+  return { arrivals, departures };
+}
 
+function displayTraffic({ arrivals, departures }, dayStart) {
+  const totalArrivals = arrivals.reduce((sum, count) => sum + count, 0);
+  const totalDepartures = departures.reduce((sum, count) => sum + count, 0);
+  const lastEventHour = Math.max(0, arrivals.findLastIndex(Boolean), departures.findLastIndex(Boolean));
   const hasEvents = totalArrivals + totalDepartures > 0;
   traffic = { dayStart, arrivals, departures, lastEventHour, hasEvents };
   plottedHour = -1;
@@ -559,6 +605,10 @@ function displayTraffic(tickets, dayStart) {
 function dayStartVietnam() {
   const now = Math.floor(Date.now() / 1000);
   return Math.floor((now + vietnamOffsetSeconds) / secondsPerDay) * secondsPerDay - vietnamOffsetSeconds;
+}
+
+function vietnamDate() {
+  return new Date((dayStartVietnam() + vietnamOffsetSeconds) * 1000).toISOString().slice(0, 10);
 }
 
 function loadHistory(url, username) {
@@ -614,20 +664,99 @@ function recordParkingEvent(data) {
     historyWarning.hidden = false;
   }
   displayHistory();
+  if (historySubscribed) {
+    clearTimeout(historyRefreshTimer);
+    historyRefreshTimer = setTimeout(requestHistory, 500);
+  }
 }
 
+function cancelHistoryRequest() {
+  clearTimeout(historyRequestTimer);
+  historyRequestId = '';
+}
+
+function requestHistory() {
+  cancelHistoryRequest();
+  historyNotice = '';
+  if (!historySubscribed || !mqttClient?.connected) {
+    displayHistory();
+    return;
+  }
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  historyRequestId = id;
+  historyRequestTimer = setTimeout(() => historyFailed(id, 'Chưa nhận được dữ liệu SQLite.'), 7000);
+  displayHistory();
+  mqttClient.publish(historyQueryTopic, JSON.stringify({ id, ...historyFilter, limit: historyPageSize }), { qos: 0, retain: false }, error => {
+    if (error) historyFailed(id, 'Không gửi được truy vấn SQLite.');
+  });
+}
+
+function historyFailed(id, message) {
+  if (historyRequestId !== id) return;
+  cancelHistoryRequest();
+  databaseHistory = null;
+  historyNotice = message;
+  displayHistory();
+}
+
+function acceptHistoryResult(result) {
+  if (!historyRequestId || result.id !== historyRequestId) return;
+  if (result.error) {
+    historyFailed(result.id, 'Không truy vấn được SQLite.');
+    return;
+  }
+  const validCounts = counts => Array.isArray(counts) && counts.length === hoursPerDay &&
+    counts.every(count => Number.isSafeInteger(count) && count >= 0);
+  const validTimestamp = value => Number.isSafeInteger(value) && value >= 0 && value < 253402300800;
+  if (result.day !== historyFilter.day || !Number.isSafeInteger(result.offset) || result.offset < 0 ||
+      !Number.isSafeInteger(result.total) || result.total < 0 || !Array.isArray(result.rows) ||
+      result.rows.length > historyPageSize || !validCounts(result.arrivals) || !validCounts(result.departures) ||
+      !result.rows.every(row => row && typeof row.uid === 'string' && validTimestamp(row.entered) &&
+        validTimestamp(row.exited) && Number.isSafeInteger(row.amount) && row.amount >= 0)) {
+    historyFailed(result.id, 'SQLite gửi kết quả không hợp lệ.');
+    return;
+  }
+  cancelHistoryRequest();
+  historyFilter.offset = result.offset;
+  databaseHistory = result;
+  displayHistory();
+}
+
+function updateHistoryFilter(day, uid, offset = 0) {
+  databaseHistory = null;
+  historyFilter = { day, uid, offset };
+  requestHistory();
+}
+
+historyForm.addEventListener('submit', event => {
+  event.preventDefault();
+  updateHistoryFilter(historyDate.value, historyUid.value.trim().toUpperCase());
+});
+historyPrev.addEventListener('click', () => {
+  updateHistoryFilter(historyFilter.day, historyFilter.uid, Math.max(0, historyFilter.offset - historyPageSize));
+});
+historyNext.addEventListener('click', () => {
+  updateHistoryFilter(historyFilter.day, historyFilter.uid, historyFilter.offset + historyPageSize);
+});
+
 function displayHistory() {
-  const dayStart = dayStartVietnam();
-  displayTraffic(tickets.values(), dayStart);
-  const visibleTickets = [...tickets.values()]
-    .filter(ticket => !ticket.exited || (ticket.exited >= dayStart && ticket.exited < dayStart + secondsPerDay))
+  const dayStart = Date.parse(historyFilter.day + 'T00:00:00+07:00') / 1000;
+  const dayEnd = dayStart + secondsPerDay;
+  const localTickets = [...tickets.values()]
+    .filter(ticket => ticket.uid.startsWith(historyFilter.uid) && ticket.entered < dayEnd && (!ticket.exited || ticket.exited >= dayStart))
     .sort((a, b) => (b.exited || b.entered) - (a.exited || a.entered));
+  displayTraffic(databaseHistory ?? ticketTraffic(localTickets, dayStart), dayStart);
+  const total = databaseHistory?.total ?? localTickets.length;
+  const lastOffset = total ? Math.floor((total - 1) / historyPageSize) * historyPageSize : 0;
+  // Keep the requested offset while a database page is loading.
+  const offset = Math.min(historyFilter.offset, lastOffset);
+  const visibleTickets = databaseHistory?.rows ?? localTickets.slice(offset, offset + historyPageSize);
 
   const rows = document.createDocumentFragment();
   for (const [index, ticket] of visibleTickets.entries()) {
     const row = document.createElement('tr');
     const values = [
-      index + 1,
+      offset + index + 1,
       ticket.uid,
       timeFormat.format(ticket.entered * 1000),
       ticket.exited ? timeFormat.format(ticket.exited * 1000) : 'Đang gửi',
@@ -640,8 +769,14 @@ function displayHistory() {
   }
   historyRows.replaceChildren(rows);
   const date = dateFormat.format(dayStart * 1000);
-  const summary = visibleTickets.length ? `${visibleTickets.length} vé` : 'Chưa có vé gửi xe';
+  const summary = total ? `${offset + 1}–${offset + visibleTickets.length} / ${total} vé` : 'Chưa có vé gửi xe';
   historySummary.textContent = `${date} · ${summary} · ${moneyFormat.format(hourlyFee)} mỗi giờ bắt đầu`;
+  historySource.textContent = historyRequestId ? 'Đang truy vấn SQLite…' : databaseHistory ? 'Dữ liệu SQLite' :
+    (historyNotice ? `${historyNotice} Đang hiển thị dữ liệu trình duyệt.` : 'Dữ liệu trình duyệt');
+  historyPages.hidden = total <= historyPageSize && !historyRequestId;
+  historyPrev.disabled = Boolean(historyRequestId) || offset === 0;
+  historyNext.disabled = Boolean(historyRequestId) || offset >= lastOffset;
+  if (!historyRequestId) historyFilter.offset = offset;
 }
 
 
@@ -650,10 +785,19 @@ window.addEventListener('resize', drawTraffic);
 document.addEventListener('visibilitychange', renderConnection);
 setInterval(() => {
   if (online) renderConnection();
-  if (traffic.dayStart !== dayStartVietnam()) displayHistory();
-  else updateTrafficHour();
+  const today = vietnamDate();
+  if (today !== historyToday) {
+    if (historyFilter.day === historyToday && historyDate.value === historyToday) {
+      historyDate.value = today;
+      updateHistoryFilter(today, historyFilter.uid);
+    }
+    historyToday = today;
+  }
+  updateTrafficHour();
 }, 1000);
 
+historyToday = vietnamDate();
+historyDate.value = historyFilter.day = historyToday;
 displayHistory();
 showView();
 renderConnection();

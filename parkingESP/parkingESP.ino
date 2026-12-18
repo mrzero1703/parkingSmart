@@ -53,6 +53,7 @@ const uint16_t MQTT_SOCKET_TIMEOUT_S      = 5;
 const uint32_t MQTT_RETRY_INTERVAL_MS     = 5000;
 const uint32_t MQTT_HEARTBEAT_INTERVAL_MS = 10000;
 const uint32_t WIFI_TRIAL_TIMEOUT_MS       = 30000;
+const uint32_t BARRIER_REPORT_TIMEOUT_MS   = 5000;
 
 // Danh sách topic khớp với ACL đã cấu hình trên EMQX
 const char *TOPIC_STATUS    = "parking/device/status";
@@ -114,8 +115,10 @@ struct WifiChange {
 };
 
 const uint8_t STATE_UNKNOWN = 0xFF;
+const uint8_t STATE_NOT_PUBLISHED = 0;
 std::atomic<uint8_t> slotState{STATE_UNKNOWN};
-std::atomic<uint8_t> barrierState{STATE_UNKNOWN};
+uint8_t barrierState = STATE_UNKNOWN;
+uint32_t lastBarrierReportMs = 0;
 portMUX_TYPE dataMux = portMUX_INITIALIZER_UNLOCKED;
 I2cPacket rxQueue[QUEUE_SIZE];
 volatile uint8_t qHead = 0;
@@ -323,16 +326,20 @@ void onI2cReceive(int byteCount) {
   uint8_t type = (uint8_t)Wire.read();
   byteCount--;
 
+  // Keep only the latest barrier report so periodic updates cannot fill the event queue.
+  if (byteCount == 0 && (type == PACKET_OPEN || type == PACKET_CLOSE)) {
+    const uint32_t receivedAt = millis();
+    portENTER_CRITICAL_SAFE(&dataMux);
+    barrierState = type;
+    lastBarrierReportMs = receivedAt;
+    portEXIT_CRITICAL_SAFE(&dataMux);
+    return;
+  }
+
   I2cPacket pkt = {};
   bool valid = false;
 
   switch (type) {
-    case PACKET_OPEN:
-    case PACKET_CLOSE:
-      pkt.type = type;
-      valid = true;
-      break;
-
     case PACKET_SENSORS:
       valid = parseSensorsPacket(byteCount, pkt);
       break;
@@ -438,15 +445,6 @@ void handleParkingEvent(const I2cPacket &pkt) {
   }
 }
 
-void handleServoEvent(uint8_t type) {
-  barrierState.store(type);
-  if (type == PACKET_OPEN) {
-    Serial.println("LENH: MO SERVO");
-  } else if (type == PACKET_CLOSE) {
-    Serial.println("LENH: DONG SERVO");
-  }
-}
-
 void handleSensorsEvent(uint8_t state) {
   slotState.store(state & 0x0F);
   Serial.println("TRANG THAI 4 CAM BIEN:");
@@ -474,11 +472,6 @@ void dispatchPacket(const I2cPacket &pkt) {
 
     case PACKET_PARKING:
       handleParkingEvent(pkt);
-      break;
-
-    case PACKET_OPEN:
-    case PACKET_CLOSE:
-      handleServoEvent(pkt.type);
       break;
 
     case PACKET_SENSORS:
@@ -702,9 +695,14 @@ bool publishParkingState(uint8_t &sentSlots, uint8_t &sentBarrier) {
     if (!mqtt.publish(TOPIC_SLOTS, payload, true)) return false;
     sentSlots = slots;
   }
-  const uint8_t barrier = barrierState.load();
-  if (barrier != STATE_UNKNOWN && barrier != sentBarrier) {
-    const char *payload = barrier == PACKET_OPEN ? "{\"state\":\"OPEN\"}" : "{\"state\":\"CLOSE\"}";
+  portENTER_CRITICAL(&dataMux);
+  if (millis() - lastBarrierReportMs >= BARRIER_REPORT_TIMEOUT_MS) barrierState = STATE_UNKNOWN;
+  const uint8_t barrier = barrierState;
+  portEXIT_CRITICAL(&dataMux);
+  if (barrier != sentBarrier) {
+    const char *payload = "{\"state\":\"UNKNOWN\"}";
+    if (barrier == PACKET_OPEN) payload = "{\"state\":\"OPEN\"}";
+    else if (barrier == PACKET_CLOSE) payload = "{\"state\":\"CLOSE\"}";
     if (!mqtt.publish(TOPIC_BARRIER, payload, true)) return false;
     sentBarrier = barrier;
   }
@@ -836,7 +834,7 @@ void mqttWorkerTask(void *parameter) {
   uint32_t lastRetryMs = 0;
   uint32_t lastHeartbeatMs = 0;
   uint8_t sentSlots = STATE_UNKNOWN;
-  uint8_t sentBarrier = STATE_UNKNOWN;
+  uint8_t sentBarrier = STATE_NOT_PUBLISHED;
 
   for (;;) {
     if (wifiChange.phase == WifiChangePhase::Queued) {
@@ -885,7 +883,10 @@ void mqttWorkerTask(void *parameter) {
       }
       wifiSessionNonce = esp_random();
       if (wifiSessionNonce == 0) wifiSessionNonce = 1;
-      if (!mqtt.publish(TOPIC_STATUS, PAYLOAD_ONLINE, true) || !publishHeartbeat()) {
+      sentSlots = STATE_UNKNOWN;
+      sentBarrier = STATE_NOT_PUBLISHED;
+      if (!publishParkingState(sentSlots, sentBarrier) ||
+          !mqtt.publish(TOPIC_STATUS, PAYLOAD_ONLINE, true) || !publishHeartbeat()) {
         tlsClient.stop();
         lastRetryMs = millis();
         waitingToRetry = true;
@@ -894,8 +895,6 @@ void mqttWorkerTask(void *parameter) {
       Serial.println("Da ket noi EMQX TLS!");
       waitingToRetry = false;
       lastHeartbeatMs = millis();
-      sentSlots = STATE_UNKNOWN;
-      sentBarrier = STATE_UNKNOWN;
     }
 
     if (!mqtt.loop() || !publishParkingState(sentSlots, sentBarrier) || !flushMqttOutbox()) {

@@ -2,5 +2,6 @@
 window.parkingMqttConfig = {
   url: 'wss://s820d781.ala.asia-southeast1.emqxsl.com:8084/mqtt',
   username: '',
-  password: ''
+  password: '',
+  historyDatabase: true
 };
